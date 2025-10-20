@@ -190,6 +190,8 @@ const (
 	TableMemoryUsage = "MEMORY_USAGE"
 	// TableMemoryUsageOpsHistory is the memory control operators history.
 	TableMemoryUsageOpsHistory = "MEMORY_USAGE_OPS_HISTORY"
+	// TableUserLoginHistory is the history of user login.
+	TableUserLoginHistory = "User_LOGIN_HISTORY"
 )
 
 const (
@@ -296,6 +298,7 @@ var tableIDMap = map[string]int64{
 	TableMemoryUsageOpsHistory:           autoid.InformationSchemaDBID + 85,
 	ClusterTableMemoryUsage:              autoid.InformationSchemaDBID + 86,
 	ClusterTableMemoryUsageOpsHistory:    autoid.InformationSchemaDBID + 87,
+	TableUserLoginHistory:                autoid.InformationSchemaDBID + 88,
 }
 
 // columnInfo represents the basic column information of all kinds of INFORMATION_SCHEMA tables
@@ -1574,6 +1577,17 @@ var tableMemoryUsageOpsHistoryCols = []columnInfo{
 	{name: "SQL_TEXT", tp: mysql.TypeVarchar, size: 256},
 }
 
+var tableUserLoginHistoryCols = []columnInfo{
+	{name: "HOST", tp: mysql.TypeVarchar, size: 64},
+	{name: "USER", tp: mysql.TypeVarchar, size: 32},
+	{name: "DB", tp: mysql.TypeVarchar, size: 64},
+	{name: "TIME", tp: mysql.TypeDatetime, size: 64},
+	{name: "CONNECTIONID", tp: mysql.TypeLonglong, size: 21},
+	{name: "RESULT", tp: mysql.TypeVarchar, size: 16},
+	{name: "CLIENTHOST", tp: mysql.TypeVarchar, size: 64},
+	{name: "DETAIL", tp: mysql.TypeVarchar, size: 1024},
+}
+
 // GetShardingInfo returns a nil or description string for the sharding information of given TableInfo.
 // The returned description string may be:
 //   - "NOT_SHARDED": for tables that SHARD_ROW_ID_BITS is not specified.
@@ -2036,6 +2050,7 @@ var tableNameToColumns = map[string][]columnInfo{
 	TableUserAttributes:                     tableUserAttributesCols,
 	TableMemoryUsage:                        tableMemoryUsageCols,
 	TableMemoryUsageOpsHistory:              tableMemoryUsageOpsHistoryCols,
+	TableUserLoginHistory:                   tableUserLoginHistoryCols,
 }
 
 func createInfoSchemaTable(_ autoid.Allocators, meta *model.TableInfo) (table.Table, error) {

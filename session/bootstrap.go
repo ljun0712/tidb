@@ -496,6 +496,16 @@ const (
 		current_job_state text DEFAULT NULL,
 		current_job_status varchar(64) DEFAULT NULL,
   		current_job_status_update_time timestamp NULL DEFAULT NULL);`
+
+	CreateLoginHistory = `CREATE TABLE  IF NOT EXISTS mysql.login_history (
+		Host char(255)  NOT NULL DEFAULT '',
+		User char(32)  NOT NULL DEFAULT '',
+		DB char(64)  NOT NULL DEFAULT '',
+		Time TIMESTAMP DEFAULT CURRENT_TIMESTAMP(),
+		Connection_id BIGINT(21) NOT NULL DEFAULT 0,
+		Result char(16)  NOT NULL DEFAULT '',
+		Client_host char(255)  NOT NULL DEFAULT '',
+		Detail text); `
 )
 
 // bootstrap initiates system DB for a store.
@@ -734,11 +744,13 @@ const (
 	version108 = 108
 	// version109 sets tidb_enable_gc_aware_memory_track to off when a cluster upgrades from some version lower than v6.5.0.
 	version109 = 109
+	// version107 add mysql.login_history
+	version110 = 110
 )
 
 // currentBootstrapVersion is defined as a variable, so we can modify its value for testing.
 // please make sure this is the largest version
-var currentBootstrapVersion int64 = version109
+var currentBootstrapVersion int64 = version110
 
 // DDL owner key's expired time is ManagerSessionTTL seconds, we should wait the time and give more time to have a chance to finish it.
 var internalSQLTimeout = owner.ManagerSessionTTL + 15
@@ -852,6 +864,7 @@ var (
 		upgradeToVer107,
 		upgradeToVer108,
 		upgradeToVer109,
+		upgradeToVer110,
 	}
 )
 
@@ -2203,6 +2216,13 @@ func upgradeToVer109(s Session, ver int64) {
 		mysql.SystemDB, mysql.GlobalVariablesTable, variable.TiDBEnableGCAwareMemoryTrack, 0)
 }
 
+func upgradeToVer110(s Session, ver int64) {
+	if ver >= version110 {
+		return
+	}
+	doReentrantDDL(s, CreateLoginHistory)
+}
+
 func writeOOMAction(s Session) {
 	comment := "oom-action is `log` by default in v3.0.x, `cancel` by default in v4.0.11+"
 	mustExecute(s, `INSERT HIGH_PRIORITY INTO %n.%n VALUES (%?, %?, %?) ON DUPLICATE KEY UPDATE VARIABLE_VALUE= %?`,
@@ -2309,6 +2329,8 @@ func doDDLWorks(s Session) {
 	mustExecute(s, CreateStatsTableLocked)
 	// Create tidb_ttl_table_status table
 	mustExecute(s, CreateTTLTableStatus)
+	// Create login_history table
+	mustExecute(s, CreateLoginHistory)
 }
 
 // inTestSuite checks if we are bootstrapping in the context of tests.

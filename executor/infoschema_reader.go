@@ -184,6 +184,8 @@ func (e *memtableRetriever) retrieve(ctx context.Context, sctx sessionctx.Contex
 			err = e.setDataForMemoryUsageOpsHistory(sctx)
 		case infoschema.ClusterTableMemoryUsageOpsHistory:
 			err = e.setDataForClusterMemoryUsageOpsHistory(sctx)
+		case infoschema.TableUserLoginHistory:
+			err = e.setDataForUserLoginHistory(ctx, sctx)
 		}
 		if err != nil {
 			return nil, err
@@ -2474,6 +2476,43 @@ func (e *memtableRetriever) setDataForClusterMemoryUsageOpsHistory(ctx sessionct
 	if err != nil {
 		return err
 	}
+	e.rows = rows
+	return nil
+}
+
+func (e *memtableRetriever) setDataForUserLoginHistory(ctx context.Context, sctx sessionctx.Context) error {
+	loginUser := sctx.GetSessionVars().User
+	if loginUser == nil {
+		return nil
+	}
+
+	exec, _ := sctx.(sqlexec.RestrictedSQLExecutor)
+	chunkRows, _, err := exec.ExecRestrictedSQL(ctx, nil, `SELECT * FROM mysql.login_history`)
+	if err != nil {
+		return err
+	}
+	if len(chunkRows) == 0 {
+		return nil
+	}
+	rows := make([][]types.Datum, 0, len(chunkRows))
+	for _, chunkRow := range chunkRows {
+		host := chunkRow.GetString(0)
+		user := chunkRow.GetString(1)
+		if host != loginUser.AuthHostname || user != loginUser.AuthUsername {
+			continue
+		}
+
+		database := chunkRow.GetString(2)
+		time := chunkRow.GetTime(3)
+		connection_id := chunkRow.GetUint64(4)
+		result := chunkRow.GetString(5)
+		client_host := chunkRow.GetString(6)
+		detail := chunkRow.GetString(7)
+
+		row := types.MakeDatums(host, user, database, time, connection_id, result, client_host, detail)
+		rows = append(rows, row)
+	}
+
 	e.rows = rows
 	return nil
 }

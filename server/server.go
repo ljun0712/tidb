@@ -37,17 +37,20 @@ import (
 	"math/rand"
 	"net"
 	"net/http" //nolint:goimports
+
 	// For pprof
 	_ "net/http/pprof" // #nosec G108
 	"os"
 	"os/user"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 	"unsafe"
 
 	"github.com/blacktear23/go-proxyprotocol"
+	"github.com/ngaut/pools"
 	"github.com/pingcap/errors"
 	autoid "github.com/pingcap/tidb/autoid_service"
 	"github.com/pingcap/tidb/config"
@@ -64,11 +67,13 @@ import (
 	"github.com/pingcap/tidb/privilege/privileges"
 	"github.com/pingcap/tidb/session"
 	"github.com/pingcap/tidb/session/txninfo"
+	"github.com/pingcap/tidb/sessionctx"
 	"github.com/pingcap/tidb/sessionctx/variable"
 	"github.com/pingcap/tidb/util"
 	"github.com/pingcap/tidb/util/dbterror"
 	"github.com/pingcap/tidb/util/fastrand"
 	"github.com/pingcap/tidb/util/logutil"
+	"github.com/pingcap/tidb/util/sqlexec"
 	"github.com/pingcap/tidb/util/sys/linux"
 	"github.com/pingcap/tidb/util/timeutil"
 	"go.uber.org/zap"
@@ -561,6 +566,34 @@ func (s *Server) onConn(conn *clientConn) {
 
 	ctx := logutil.WithConnID(context.Background(), conn.connectionID)
 	if err := conn.handshake(ctx); err != nil {
+		var reportUser, reportHost string
+		checkHost, _, err1 := conn.PeerHost("NO")
+		if err1 != nil {
+			reportUser = conn.user
+			reportHost = conn.peerHost
+		} else {
+			authUser, err1 := conn.ctx.MatchIdentity(conn.user, checkHost)
+			if err1 != nil {
+				reportUser = conn.user
+				reportHost = conn.peerHost
+			} else {
+				reportUser = authUser.Username
+				reportHost = authUser.Hostname
+			}
+		}
+
+		sql := fmt.Sprintf("insert into mysql.LOGIN_HISTORY values ('%s', '%s', '%s', current_time(), %d, 'fail', '%s', \"%s\")", reportHost, reportUser, conn.dbname, conn.connectionID, conn.peerHost, err)
+		stmts, err := conn.ctx.Parse(ctx, sql)
+		if err != nil {
+			terror.Log(conn.Close())
+			return
+		}
+
+		if _, err = conn.ctx.ExecuteStmt(ctx, stmts[0]); err != nil {
+			terror.Log(conn.Close())
+			return
+		}
+
 		conn.onExtensionConnEvent(extension.ConnHandshakeRejected, err)
 		if plugin.IsEnable(plugin.Audit) && conn.getCtx() != nil {
 			conn.getCtx().GetSessionVars().ConnectionInfo = conn.connectInfo()
@@ -610,6 +643,34 @@ func (s *Server) onConn(conn *clientConn) {
 	sessionVars := conn.ctx.GetSessionVars()
 	sessionVars.ConnectionInfo = conn.connectInfo()
 	conn.onExtensionConnEvent(extension.ConnHandshakeAccepted, nil)
+
+	targetUser := conn.ctx.GetSessionVars().User
+
+	dom := domain.GetDomain(conn.ctx.Session.(sessionctx.Context))
+	sysSessionPool := dom.SysSessionPool()
+	currentCtx, err := sysSessionPool.Get()
+	if err != nil {
+		return
+	}
+	restrictedCtx := currentCtx.(sessionctx.Context)
+	restrictedCtx.GetSessionVars().InRestrictedSQL = true
+
+	sql := new(strings.Builder)
+	sqlexec.MustFormatSQL(sql, `insert into mysql.LOGIN_HISTORY values (%?, %?, %?, current_time(), %?, 'success', %?, '')`, targetUser.AuthHostname, targetUser.AuthUsername, conn.dbname, conn.connectionID, conn.peerHost)
+
+	kvCtx := kv.WithInternalSourceType(ctx, kv.InternalTxnPrivilege)
+
+	_, err = restrictedCtx.(sqlexec.SQLExecutor).ExecuteInternal(kvCtx, sql.String())
+	if err != nil {
+		logutil.BgLogger().Warn("insert into login_history fail", zap.Error(err))
+		return
+	}
+
+	if _, err = restrictedCtx.(sqlexec.SQLExecutor).(sqlexec.SQLExecutor).ExecuteInternal(ctx, "rollback"); err != nil {
+		restrictedCtx.(sqlexec.SQLExecutor).(pools.Resource).Close()
+	}
+	sysSessionPool.Put(restrictedCtx.(sqlexec.SQLExecutor).(pools.Resource))
+
 	err = plugin.ForeachPlugin(plugin.Audit, func(p *plugin.Plugin) error {
 		authPlugin := plugin.DeclareAuditManifest(p.Manifest)
 		if authPlugin.OnConnectionEvent != nil {
